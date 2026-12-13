@@ -8,3 +8,6 @@
 .dom-google-tts-state.is-busy svg { animation: dom-google-tts-spin 1.2s linear infinite; }
 @keyframes dom-google-tts-spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .dom-google-tts-state.is-busy svg { animation: none; } }
+.dom-google-tts-phone { display: flex; justify-content: center; gap: 8px; flex-wrap: wrap; padding-block: 12px; }
+.dom-google-tts-phone button { min-width: 48px; height: 48px; border-radius: 50%; }
+.dom-google-tts-phone button:nth-child(2) { background: var(--interactive-accent); color: var(--text-on-accent); }

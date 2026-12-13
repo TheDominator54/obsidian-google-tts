@@ -21,7 +21,7 @@ function wav(seconds = 10) {
 }
 function plugin() {
   const p = new Plugin(); p.settings = { language: 'en-US', model: 'gemini-2.5-flash-tts' }; p.generation = 0; p.children = new Set();
-  for (const name of ['generateButton', 'pauseButton', 'stopButton', 'rewindButton', 'forwardButton', 'label']) p[name] = { setText() {} };
+  for (const name of ['playButton', 'stopButton', 'rewindButton', 'forwardButton', 'label']) p[name] = { setText() {} };
   p.setControlIcon = () => {};
   p.setStatus = text => { p.statusText = text; };
   return p;
@@ -204,4 +204,60 @@ test('Stop during article synthesis cancels every job and leaves no note edit or
   assert.equal(f.saved.length, 0); assert.equal(f.note(), original); assert.equal(f.p.children.size, 0);
   assert.equal(f.p.exporting, false); assert.equal(f.p.exportButton.disabled, false);
   await assert.rejects(fs.access(path.dirname(requests[0])));
+});
+
+test('long notes keep at most four chunks in flight', async () => {
+  let busy = 0, peak = 0;
+  const chunks = Array.from({length: 25}, (_, i) => i);
+  const jobs = Plugin.scheduleChunks(chunks, async index => {
+    peak = Math.max(peak, ++busy);
+    await tick();
+    busy--;
+    return index;
+  });
+  assert.deepEqual(await Promise.all(jobs), chunks);
+  assert.equal(peak, 4);
+});
+
+test('macOS voices produce real MP3s in both languages', {skip: process.platform !== 'darwin'}, async () => {
+  for (const language of ['en-US', 'pt-BR']) {
+    const {p, saved} = exportFixture();
+    delete p.synthesize;
+    Object.assign(p.settings, {engine: 'mac', language});
+    await p.generateArticleAudio();
+    assert.equal(saved.length, 1, notices.at(-1));
+    assert.ok(saved[0].bytes.length > 1000);
+  }
+});
+
+test('center button starts, pauses, resumes and resets after stop', async () => {
+  const p = plugin(), buttons = [];
+  p.loadData = async () => ({});
+  p.addStatusBarItem = () => ({addClass(){}, createSpan(){}});
+  p.addRibbonIcon = p.addCommand = p.addSettingTab = () => {};
+  p.setControlIcon = (button, icon, label) => Object.assign(button, {icon, label});
+  p.iconButton = (icon, label, click) => {
+    const button = {icon, label, click};
+    buttons.push(button);
+    return button;
+  };
+  await p.onload();
+  assert.deepEqual(buttons.slice(0, 3).map(b => b.icon), ['rotate-ccw', 'play', 'rotate-cw']);
+  const center = buttons[1];
+  let starts = 0;
+  p.read = () => starts++;
+  center.click();
+  p.audio = {paused: false, pause(){this.paused = true;}, async play(){this.paused = false;}};
+  p.finishAudio = () => {p.audio = null;};
+  p.updatePlayButton();
+  assert.equal(center.icon, 'pause');
+  center.click();
+  assert.equal(center.icon, 'play');
+  assert.equal(center.label, 'Resume');
+  center.click();
+  assert.equal(center.icon, 'pause');
+  assert.equal(starts, 1);
+  p.stop();
+  assert.equal(center.icon, 'play');
+  assert.equal(center.disabled, false);
 });

@@ -1,14 +1,30 @@
 # Google TTS
 
-Read a note or selection aloud with Google text-to-speech, or save a complete MP3 and embed it in the note. Includes pause, stop, rewind, forward, model selection, and English and Brazilian Portuguese settings.
+Listen to a note or selection with Google’s Charon voice. On desktop you can also save an MP3 and embed it above the passage. Requires Obsidian 1.11.4 or newer.
+
+## iPhone and Android
+
+1. Enable Google TTS in Community plugins. If installing manually, use the GitHub release below or sync the installed plugin from your desktop.
+2. Get a [Gemini API key](https://aistudio.google.com/apikey). Open Settings → Google TTS and create or choose a secret for that key. Only the secret name goes in plugin settings. Your desktop Google Cloud login stays on the computer.
+3. Open a note and optionally select a passage. Run **Google TTS: Read selection or note** from the command palette. Tap Play in the player. Use the side buttons to move by passage. Close the player to stop.
+
+The phone player uses Gemini 3.1 Flash TTS Preview and keeps audio in memory. Keep the player open while listening. Google receives text one passage at a time and may charge for synthesis. Skipping back can request a passage again. Closing the player discards pending audio but cannot retract a request already sent. MP3 export and offline Mac voices are desktop features.
+
+Phone playback has automated tests with simulated Google responses and Web Audio. Physical iPhone and Android testing is still pending.
+
+## Local Mac option
+
+Choose Settings → Google TTS → Speech engine → macOS · Offline to use Samantha for English or Luciana for Brazilian Portuguese. This mode uses installed voices without sending text to Google. It requires neither Python nor a Google login. FFmpeg is still required for MP3 export. Use Test voice to hear the selected language. Both engines process up to four chunks at a time.
+
+## Google Cloud requirements
 
 Desktop only. This release has automated tests on macOS; it has not been tested on Windows or Linux. Python 3.10 or newer is required. FFmpeg is required for MP3 export. The Python speech client is bundled inside main.js, so no Codex installation is needed.
 
 ## Install from GitHub
 
-[Download Google TTS 1.4.0](https://github.com/TheDominator54/obsidian-google-tts/releases/download/1.4.0/dom-google-tts-1.4.0.zip). Unzip it and move the `dom-google-tts` folder into your vault's `.obsidian/plugins/` folder. Reload Obsidian and enable Google TTS in Community plugins. You still need the local tools and Google authentication described below.
+[Download Google TTS 1.5.0](https://github.com/TheDominator54/obsidian-google-tts/releases/download/1.5.0/dom-google-tts-1.5.0.zip). Unzip it and move the `dom-google-tts` folder into your vault's `.obsidian/plugins/` folder. Reload Obsidian and enable Google TTS in Community plugins. On mobile, follow the phone setup above.
 
-## Setup
+## Desktop Google Cloud setup
 
 1. Install Python 3.10 or newer and FFmpeg. On an Apple Silicon Mac with Homebrew, use `brew install python ffmpeg`.
 2. Set up your own Google Cloud project, enable Cloud Text-to-Speech, and configure billing if required. Google charges depend on the selected model and your account.
@@ -22,12 +38,12 @@ For manual installation, copy main.js, manifest.json, and styles.css into `.obsi
 
 Only text you explicitly ask to read or export is sent to Google for synthesis, with your Google authentication and billing project. Audio requests may run concurrently. Google processes that text under its own terms and privacy policies. There is no developer-operated server or analytics.
 
-Playback uses temporary local files that the plugin removes when the operation finishes. Exported MP3s remain in the vault until you delete them. A crash may leave temporary files. Local Google credentials are read to authorize requests; they are not bundled with the plugin or stored in the vault by this plugin. Do not publish your credentials or plugin settings containing private paths.
+Desktop playback uses temporary local files that the plugin removes when the operation finishes. Exported MP3s remain in the vault until you delete them. A crash may leave temporary files. Local Google credentials are read to authorize requests; they are not bundled with the plugin or stored in the vault by this plugin. Do not publish your credentials or plugin settings containing private paths.
 
 Saving audio inserts an embedded player in your note. Publish the audio file alongside the note if you want it available online. Only use text you have permission to send to Google and publish.
 
 ## Development
 
-Run `node --test main.test.cjs portable.test.cjs`. The export tests use FFmpeg. The portability test expects Homebrew Python on macOS. Automated tests do not establish live Obsidian UI or Google synthesis acceptance.
+Run `node --test *.cjs`. The export tests use FFmpeg. The portability test uses the plugin’s Python detection. Automated tests do not establish live Obsidian UI or Google synthesis acceptance.
 
 The complete readable Python client is embedded as a string near the top of main.js. It runs locally as a Python subprocess; no remote code is downloaded or executed.
