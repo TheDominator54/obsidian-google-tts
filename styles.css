@@ -8,6 +8,69 @@
 .dom-google-tts-state.is-busy svg { animation: dom-google-tts-spin 1.2s linear infinite; }
 @keyframes dom-google-tts-spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .dom-google-tts-state.is-busy svg { animation: none; } }
-.dom-google-tts-phone { display: flex; justify-content: center; gap: 8px; flex-wrap: wrap; padding-block: 12px; }
-.dom-google-tts-phone button { min-width: 48px; height: 48px; border-radius: 50%; }
-.dom-google-tts-phone button:nth-child(2) { background: var(--interactive-accent); color: var(--text-on-accent); }
+
+.gtts-dock {
+  position: fixed;
+  bottom: max(var(--gtts-inset, 0px), calc(54px + env(safe-area-inset-bottom)));
+  left: max(10px, env(safe-area-inset-left));
+  right: max(10px, env(safe-area-inset-right));
+  z-index: var(--layer-status-bar, 15);
+  pointer-events: none;
+  display: flex;
+  justify-content: flex-end;
+}
+.gtts-dock > * { pointer-events: auto; }
+.gtts-dock button[hidden], .gtts-keyboard .gtts-launch { display: none; }
+.gtts-dock button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  padding: 0;
+  height: 44px;
+  min-width: 44px;
+  border-radius: 50%;
+  background: transparent;
+  box-shadow: none;
+  color: var(--text-normal);
+  font-size: 13px;
+  font-weight: 600;
+  touch-action: manipulation;
+}
+.gtts-dock button:active { background: var(--background-modifier-hover); }
+.gtts-dock button[aria-pressed=true] { color: var(--interactive-accent); }
+.gtts-dock .gtts-primary, .gtts-dock .gtts-launch {
+  background: var(--interactive-accent);
+  color: var(--text-on-accent);
+  width: 50px;
+  height: 50px;
+  box-shadow: var(--shadow-s);
+}
+.gtts-launch { margin: 0 6px 6px; }
+.gtts-player {
+  margin-inline: auto;
+  width: min(100%, 460px);
+  background: var(--background-primary);
+  border: 1px solid var(--background-modifier-border);
+  box-shadow: var(--shadow-m);
+  border-radius: 22px;
+  padding: 5px 8px 10px;
+  font-variant-numeric: tabular-nums;
+}
+.gtts-head,.gtts-time,.gtts-controls { display: flex; align-items: center; justify-content: space-between; }
+.gtts-head { touch-action: pan-x; }
+.gtts-info { flex: 1; min-width: 0; }
+.gtts-title,.gtts-state { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gtts-title { font-size: 14px; font-weight: 600; }
+.gtts-state,.gtts-time { font-size: 12px; color: var(--text-muted); }
+.gtts-time { gap: 10px; padding-inline: 10px; min-height: 30px; }
+.gtts-time input[type=range] { min-width: 0; flex: 1; width: auto; margin: 0; accent-color: var(--interactive-accent); }
+.gtts-controls { padding-inline: 4px; }
+.gtts-controls button span { font-size: 11px; }
+.gtts-controls button:first-child { border-radius: 12px; }
+.gtts-player:is(.gtts-mini,.gtts-keyboard *) { display: flex; padding: 4px; align-items: center; }
+.gtts-player:is(.gtts-mini,.gtts-keyboard *) .gtts-head { flex: 1; min-width: 0; }
+.gtts-player:is(.gtts-mini,.gtts-keyboard *) :is(.gtts-time,.gtts-controls button:not(.gtts-primary),.gtts-head button[aria-pressed]) { display: none; }
+.gtts-player:is(.gtts-mini,.gtts-keyboard *) .gtts-primary { height: 44px; width: 44px; }
+.gtts-reading { background-color: var(--text-highlight-bg) !important; border-radius: 4px; }
+body:has(.gtts-active) .workspace-leaf.mod-active :is(.markdown-preview-view,.cm-content) { padding-bottom: 220px; }

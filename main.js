@@ -1,135 +1,465 @@
-const { Plugin, PluginSettingTab, Setting, MarkdownView, Notice, FuzzySuggestModal, TFolder } = require('obsidian');
+const {
+  Plugin,
+  PluginSettingTab,
+  Setting,
+  MarkdownView,
+  Notice,
+  FuzzySuggestModal,
+  TFolder
+} = require('obsidian');
 const { setIcon, setTooltip } = require('obsidian');
-const { Platform, Modal, SecretComponent, requestUrl } = require('obsidian');
+const { Platform, SecretComponent, requestUrl } = require('obsidian');
 const mobile = !!Platform?.isMobile;
 
-async function phoneAudio(text, key, context) {
+async function phoneAudio(text, key) {
   const response = await requestUrl({
     url: 'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-tts-preview:generateContent',
-    method: 'POST', throw: false, contentType: 'application/json',
+    method: 'POST',
+    throw: false,
+    contentType: 'application/json',
     headers: { 'x-goog-api-key': key },
     body: JSON.stringify({
-      contents: [{ parts: [{ text: 'Read the following passage verbatim in its original language:\n' + text }] }],
-      generationConfig: { responseModalities: ['AUDIO'], speechConfig: {
-        voiceConfig: { prebuiltVoiceConfig: { voiceName: 'Charon' } }
-      } }
+      contents: [
+        { parts: [{ text: 'Read the following passage verbatim in its original language:\n' + text }] }
+      ],
+      generationConfig: {
+        responseModalities: ['AUDIO'],
+        speechConfig: {
+          voiceConfig: { prebuiltVoiceConfig: { voiceName: 'Charon' } }
+        }
+      }
     })
   });
   if (response.status === 429) throw new Error('Gemini quota reached. Try again later.');
-  if (response.status !== 200) throw new Error('Gemini request failed (' + response.status + '). Check your API key and model access.');
-  const audio = response.json.candidates?.[0]?.content?.parts?.find(part => part.inlineData)?.inlineData;
-  if (!audio?.data || !/^audio\/(L16|pcm)/i.test(audio.mimeType)) throw new Error('Google returned no playable speech.');
+  if (response.status !== 200)
+    throw new Error('Gemini request failed (' + response.status + '). Check your API key and model access.');
+  const audio = response.json.candidates?.[0]?.content?.parts?.find((part) => part.inlineData)?.inlineData;
+  if (!audio?.data || !/^audio\/(L16|pcm)/i.test(audio.mimeType))
+    throw new Error('Google returned no playable speech.');
   const pcm = atob(audio.data);
   if (!pcm.length || pcm.length % 2) throw new Error('Incomplete speech audio.');
-  const buffer = context.createBuffer(1, pcm.length / 2, 24000);
-  const samples = buffer.getChannelData(0);
-  for (let i = 0; i < samples.length; i++) {
-    const value = pcm.charCodeAt(i * 2) | (pcm.charCodeAt(i * 2 + 1) << 8);
-    samples[i] = (value << 16 >> 16) / 32768;
-  }
-  return buffer;
+  return waveClip(pcm);
 }
 
-class PhonePlayer extends (Modal || class {}) {
-  constructor(plugin, chunks) {
-    super(plugin.app);
+// Wrap Gemini's 24 kHz mono PCM for native, pitch-preserving media playback.
+function waveClip(pcm) {
+  const bytes = new Uint8Array(44 + pcm.length);
+  const header = new DataView(bytes.buffer);
+  for (const [offset, tag] of [
+    [0, 'RIFF'],
+    [8, 'WAVEfmt '],
+    [36, 'data']
+  ]) {
+    for (let i = 0; i < tag.length; i++) bytes[offset + i] = tag.charCodeAt(i);
+  }
+  for (const [offset, value] of [
+    [4, 36 + pcm.length],
+    [16, 16],
+    [24, 24000],
+    [28, 48000],
+    [40, pcm.length]
+  ])
+    header.setUint32(offset, value, true);
+  for (const [offset, value] of [
+    [20, 1],
+    [22, 1],
+    [32, 2],
+    [34, 16]
+  ])
+    header.setUint16(offset, value, true);
+  for (let i = 0; i < pcm.length; i++) bytes[44 + i] = pcm.charCodeAt(i);
+  return { blob: new Blob([bytes], { type: 'audio/wav' }), duration: pcm.length / 48000 };
+}
+
+function timeLabel(seconds) {
+  return Math.floor(seconds / 60) + ':' + String(Math.floor(seconds % 60)).padStart(2, '0');
+}
+
+function fingerprint(text) {
+  let hash = 2166136261;
+  for (let i = 0; i < text.length; i++) hash = Math.imul(hash ^ text.charCodeAt(i), 16777619);
+  return (hash >>> 0).toString(36);
+}
+
+// Map spoken phrases back to lines without touching the editor selection.
+function passageLines(text, chunks, firstLine) {
+  const words = Array.from(text.matchAll(/[\p{L}\p{N}]+/gu));
+  let cursor = 0,
+    line = firstLine,
+    pos = 0;
+  return chunks.map((chunk) => {
+    const phrase = chunk.match(/[\p{L}\p{N}]+/gu)?.slice(0, 4) || [];
+    let found = -1;
+    for (let n = phrase.length; n > 0 && found < 0; n--) {
+      for (let i = cursor; i < words.length; i++) {
+        if (phrase.slice(0, n).every((word, j) => words[i + j]?.[0] === word)) {
+          found = i;
+          break;
+        }
+      }
+    }
+    if (found >= 0) {
+      cursor = found + 1;
+      while (pos < words[found].index) if (text[pos++] === '\n') line++;
+    }
+    return line;
+  });
+}
+
+const rates = [0.75, 1, 1.25, 1.5, 1.75, 2];
+class PhonePlayer {
+  constructor(plugin, chunks, view, text, selection) {
     this.plugin = plugin;
+    this.app = plugin.app;
     this.chunks = chunks;
-    this.index = 0;
+    this.path = view.file.path;
+    this.title = view.file.basename + (selection ? ' · Selection' : '');
+    this.lines = passageLines(text, chunks, selection ? view.editor.getCursor('from').line : 0);
+    this.bookmark = selection ? null : 'dom-google-tts:note:' + fingerprint(this.path);
+    this.signature = fingerprint(chunks.join('\n'));
+    const saved = this.bookmark && this.app.loadLocalStorage(this.bookmark);
+    const valid = saved?.signature === this.signature && !!chunks[saved.index];
+    this.index = valid ? saved.index : 0;
+    this.offset = valid ? saved.offset : 0;
+    this.rate = this.app.loadLocalStorage('dom-google-tts:rate');
+    if (!rates.includes(this.rate)) this.rate = 1;
+    this.follow = this.app.loadLocalStorage('dom-google-tts:follow') !== false;
     this.cache = new Map();
+    this.durations = chunks.map((t) => Math.max(1, t.split(/\s+/).length / 2.6));
+    this.known = new Set();
     this.version = 0;
-  }
-  onOpen() {
-    this.setTitle('Google TTS');
-    this.state = this.contentEl.createEl('p', {text: 'Play sends this passage to Google Gemini. Charges may apply.'});
-    this.state.setAttribute('aria-live', 'polite');
-    const row = this.contentEl.createDiv({cls: 'dom-google-tts-phone'});
-    const button = (icon, label, action) => {
-      const el = row.createEl('button', {attr: {'aria-label': label}});
-      setIcon(el, icon);
-      el.addEventListener('click', action);
-      return el;
+    this.audio = new Audio();
+    this.audio.preload = 'auto';
+    this.audio.ontimeupdate = () => {
+      if (!this.ready) return;
+      this.offset = this.audio.currentTime;
+      this.progress();
+      if (Date.now() - (this.savedAt || 0) > 3000) this.save();
     };
-    this.back = button('skip-back', 'Previous passage', () => this.start(this.index - 1));
-    this.center = button('play', 'Play', () => this.toggle());
-    this.next = button('skip-forward', 'Next passage', () => this.start(this.index + 1));
-    button('square', 'Stop', () => this.close());
-    this.refresh();
-  }
-  refresh() {
-    this.back.disabled = this.index === 0 || this.loading;
-    this.next.disabled = this.index === this.chunks.length - 1 || this.loading;
-    this.center.disabled = !!this.loading;
-    setIcon(this.center, this.playing ? 'pause' : 'play');
-    this.center.setAttribute('aria-label', this.playing ? 'Pause' : 'Play');
-  }
-  toggle() {
-    if (!this.source) return this.start(this.index);
-    const source = this.source;
-    const change = this.playing ? this.context.suspend() : this.context.resume();
-    return change.then(() => {
-      if (source !== this.source) return;
-      this.playing = this.context.state === 'running';
-      this.state.setText(this.playing ? this.position() : 'Paused');
-      this.refresh();
-    }).catch(() => new Notice('Could not change playback.'));
-  }
-  position() { return 'Playing ' + (this.index + 1) + ' of ' + this.chunks.length; }
-  stopSource() {
-    if (this.source) {
-      this.source.onended = null;
-      this.source.stop();
-      this.source.disconnect();
-      this.source = null;
-    }
-    this.playing = false;
-  }
-  async start(index) {
-    const key = this.plugin.settings.phoneSecret && this.app.secretStorage.getSecret(this.plugin.settings.phoneSecret);
-    if (!key) { new Notice('Choose a Gemini API key in Google TTS settings first.'); return; }
-    const version = ++this.version;
-    this.stopSource();
-    this.index = index;
-    this.loading = true;
-    this.state.setText('Loading ' + (index + 1) + ' of ' + this.chunks.length);
-    this.refresh();
-    try {
-      this.context ||= new AudioContext();
-      await this.context.resume();
-      if (version !== this.version) return;
-      const buffer = this.cache.get(index) || await phoneAudio(this.chunks[index], key, this.context);
-      if (version !== this.version) return;
-      this.cache.set(index, buffer);
-      for (const i of this.cache.keys()) if (Math.abs(i - index) > 1) this.cache.delete(i);
-      const source = this.source = this.context.createBufferSource();
-      source.buffer = buffer;
-      source.connect(this.context.destination);
-      source.onended = () => {
-        if (version !== this.version) return;
-        source.disconnect();
-        this.source = null;
-        this.playing = false;
-        if (index + 1 < this.chunks.length) return this.start(index + 1);
-        this.index = 0;
-        this.state.setText('Finished');
-        this.refresh();
-      };
-      source.start();
+    this.audio.onplaying = () => {
+      if (!this.ready || this.audio.paused || this.playing) return;
       this.playing = true;
-      this.state.setText(this.position());
-    } catch (error) {
-      if (version === this.version) this.state.setText(/^(Gemini|Google returned|Incomplete speech)/.test(error.message) ? error.message : 'Could not play speech. Check your connection and try again.');
-    } finally {
-      if (version === this.version) { this.loading = false; this.refresh(); }
+      this.refresh('Playing');
+    };
+    this.audio.onpause = () => {
+      if (this.ready && this.audio.paused && !this.audio.ended) this.pause();
+    };
+    this.audio.onended = () => {
+      if (!this.ready || !this.audio.ended) return;
+      if (this.index + 1 < chunks.length) return this.start(this.index + 1, 0, true);
+      this.finished = true;
+      this.ready = this.playing = false;
+      this.offset = this.index = 0;
+      this.save();
+      this.clearMark();
+      this.refresh('Finished');
+    };
+  }
+  open() {
+    const root = (this.root = this.plugin.dock.createDiv({ cls: 'gtts-player' }));
+    root.setAttribute('role', 'region');
+    root.setAttribute('aria-label', 'Google TTS player');
+    const button = (parent, icon, label, fn) => {
+      const b = parent.createEl('button', { attr: { 'aria-label': label, type: 'button' } });
+      if (icon) setIcon(b, icon);
+      b.addEventListener('click', fn);
+      return b;
+    };
+    const head = root.createDiv({ cls: 'gtts-head' });
+    this.fold = button(head, 'chevron-down', 'Minimize player', () => this.minimize(!this.mini));
+    const info = head.createDiv({ cls: 'gtts-info' });
+    info.createDiv({ cls: 'gtts-title', text: this.title });
+    this.state = info.createDiv({ cls: 'gtts-state' });
+    this.state.setAttribute('aria-live', 'polite');
+    this.tracking = button(head, 'text-cursor', 'Follow reading', () => {
+      this.follow = !this.follow;
+      this.app.saveLocalStorage('dom-google-tts:follow', this.follow);
+      this.track();
+    });
+    button(head, 'x', 'Stop and close', () => this.close());
+    let y;
+    head.addEventListener(
+      'touchstart',
+      (e) => {
+        y = e.touches[0].clientY;
+      },
+      { passive: true }
+    );
+    head.addEventListener('touchend', (e) => {
+      const dy = e.changedTouches[0].clientY - y;
+      if (Math.abs(dy) > 32) this.minimize(dy > 0);
+    });
+    const timeline = root.createDiv({ cls: 'gtts-time' });
+    this.elapsed = timeline.createSpan();
+    this.slider = timeline.createEl('input', {
+      attr: { type: 'range', min: '0', max: '1000', step: '1', 'aria-label': 'Reading position' }
+    });
+    this.total = timeline.createSpan();
+    this.slider.addEventListener('input', () => {
+      this.scrubbing = true;
+      this.elapsed.setText(timeLabel((this.length() * Number(this.slider.value)) / 1000));
+    });
+    this.slider.addEventListener('change', () => {
+      this.scrubbing = false;
+      this.jump(Number(this.slider.value) / 1000);
+    });
+    this.slider.addEventListener('pointercancel', () => {
+      this.scrubbing = false;
+    });
+    const row = root.createDiv({ cls: 'gtts-controls' });
+    this.speed = button(row, null, 'Playback speed', () => {
+      this.rate = rates[(rates.indexOf(this.rate) + 1) % rates.length];
+      this.app.saveLocalStorage('dom-google-tts:rate', this.rate);
+      this.audio.playbackRate = this.rate;
+      this.speed.setText(this.rate + '×');
+    });
+    this.speed.setText(this.rate + '×');
+    this.back = button(row, 'rotate-ccw', 'Back 10 seconds', () => this.seek(-10));
+    this.back.createSpan({ text: '10' });
+    this.center = button(row, 'play', 'Play', () => this.toggle());
+    this.center.addClass('gtts-primary');
+    this.next = button(row, 'rotate-cw', 'Forward 15 seconds', () => this.seek(15));
+    this.next.createSpan({ text: '15' });
+    this.restart = button(row, 'skip-back', 'Restart from beginning', () => this.start(0, 0, this.playing));
+    this.tracking.setAttribute('aria-pressed', String(this.follow));
+    this.refresh(this.index || this.offset ? 'Resume' : 'Play with Google');
+    this.plugin.launch.hidden = true;
+    this.plugin.dock.addClass('gtts-active');
+  }
+  minimize(value) {
+    this.mini = value;
+    this.root.toggleClass('gtts-mini', value);
+    setIcon(this.fold, value ? 'chevron-up' : 'chevron-down');
+    this.fold.setAttribute('aria-label', value ? 'Expand player' : 'Minimize player');
+  }
+  save() {
+    this.savedAt = Date.now();
+    if (this.bookmark)
+      this.app.saveLocalStorage(
+        this.bookmark,
+        this.finished ? null : { signature: this.signature, index: this.index, offset: this.offset }
+      );
+  }
+  length() {
+    return this.durations.reduce((a, b) => a + b, 0);
+  }
+  progress() {
+    if (this.scrubbing) return;
+    const t = this.durations.slice(0, this.index).reduce((a, b) => a + b, 0) + this.offset;
+    const total = this.length();
+    this.elapsed.setText(timeLabel(this.finished ? total : t));
+    this.total.setText((this.known.size < this.chunks.length ? '≈' : '') + timeLabel(total));
+    this.slider.value = String(Math.min(1000, Math.round(1000 * (this.finished ? 1 : t / total))));
+    this.slider.setAttribute('aria-valuetext', this.elapsed.textContent + ' of ' + this.total.textContent);
+  }
+  refresh(message) {
+    this.state.setText(
+      this.finished ? message : message + ' · ' + (this.index + 1) + '/' + this.chunks.length
+    );
+    this.center.disabled =
+      this.slider.disabled =
+      this.back.disabled =
+      this.next.disabled =
+      this.restart.disabled =
+        !!this.loading;
+    setIcon(this.center, this.loading ? 'loader-circle' : this.playing ? 'pause' : 'play');
+    this.center.setAttribute('aria-label', this.loading ? 'Buffering' : this.playing ? 'Pause' : 'Play');
+    this.progress();
+    if (this.media) this.media.playbackState = this.playing ? 'playing' : 'paused';
+  }
+  clearMark() {
+    clearTimeout(this.markTimer);
+    this.mark?.removeClass('gtts-reading');
+    this.mark = null;
+  }
+  track() {
+    this.clearMark();
+    this.tracking.setAttribute('aria-pressed', String(this.follow));
+    const view = this.app.workspace.getActiveViewOfType(MarkdownView);
+    if (!this.follow || view?.file?.path !== this.path || !this.ready) return;
+    const line = this.lines[this.index];
+    if (view.getMode() === 'source') {
+      const pos = { line: Math.min(line, view.editor.lastLine()), ch: 0 };
+      if (!view.editor.hasFocus?.()) view.editor.scrollIntoView({ from: pos, to: pos }, true);
+    } else view.previewMode?.applyScroll?.(line);
+    this.markTimer = setTimeout(() => {
+      const phrase = this.chunks[this.index].match(/[\p{L}\p{N}]+/gu)?.slice(0, 4);
+      if (!phrase) return;
+      const normalize = (t) => (t.match(/[\p{L}\p{N}]+/gu) || []).join(' ');
+      const query =
+        view.getMode() === 'source' ? '.cm-line' : '.markdown-preview-view :is(p,li,h1,h2,h3,h4,h5,h6,td)';
+      this.mark = Array.from(view.containerEl.querySelectorAll(query)).find((el) =>
+        normalize(el.textContent).includes(phrase.join(' '))
+      );
+      this.mark?.addClass('gtts-reading');
+    }, 180);
+  }
+  mediaKeys() {
+    const media = globalThis.navigator?.mediaSession;
+    if (!media || this.media) return;
+    this.media = media;
+    this.actions = {
+      play: () => {
+        if (!this.playing) this.toggle();
+      },
+      pause: () => this.pause(),
+      seekbackward: () => this.seek(-10),
+      seekforward: () => this.seek(15),
+      stop: () => this.close()
+    };
+    for (const [action, callback] of Object.entries(this.actions)) {
+      try {
+        media.setActionHandler(action, callback);
+      } catch {}
     }
   }
-  onClose() {
+  clip(i, key) {
+    if (!this.cache.has(i)) {
+      const promise = phoneAudio(this.chunks[i], key).then((clip) => {
+        this.durations[i] = clip.duration;
+        this.known.add(i);
+        return clip;
+      });
+      this.cache.set(i, promise);
+    }
+    return this.cache.get(i);
+  }
+  pause() {
+    if (!this.playing || !this.ready) return;
+    this.playing = false;
+    this.offset = this.audio.currentTime;
+    this.audio.pause();
+    this.save();
+    this.refresh('Paused');
+  }
+  async toggle() {
+    if (this.loading || this.closed) return;
+    if (this.playing) return this.pause();
+    if (!this.ready) return this.start(this.index, this.offset, true);
+    return this.play(this.version);
+  }
+  async play(version) {
+    try {
+      this.audio.playbackRate = this.rate;
+      await this.audio.play();
+      if (version !== this.version || this.audio.paused) return;
+      this.playing = true;
+      this.mediaKeys();
+      this.refresh('Playing');
+      if (this.index + 1 < this.chunks.length)
+        this.clip(this.index + 1, this.key)
+          .then(() => {
+            if (!this.closed) this.progress();
+          })
+          .catch(() => {});
+    } catch {
+      if (version === this.version) {
+        this.playing = false;
+        this.refresh('Tap play to resume');
+      }
+    }
+  }
+  jump(fraction) {
+    let seconds = fraction * this.length(),
+      i = 0;
+    while (i < this.chunks.length - 1 && seconds >= this.durations[i]) seconds -= this.durations[i++];
+    return this.start(i, Math.min(0.999, seconds / this.durations[i]), this.playing, true);
+  }
+  seek(seconds) {
+    if (this.loading || this.closed) return;
+    return this.start(
+      this.index,
+      (this.ready ? this.audio.currentTime : this.offset) + seconds,
+      this.playing
+    );
+  }
+  async start(index, offset, autoplay, relative = false) {
+    if (this.closed || this.loading) return;
+    const id = this.plugin.settings.phoneSecret;
+    const key = id && this.app.secretStorage.getSecret(id);
+    if (!key) {
+      new Notice('Choose a Gemini API key in Google TTS settings first.');
+      return;
+    }
+    this.key = key;
+    const version = ++this.version;
+    this.ready = this.playing = this.finished = false;
+    this.loading = true;
+    this.audio.pause();
+    this.clearMark();
+    this.refresh('Buffering');
+    try {
+      let clip;
+      while (true) {
+        if (offset < 0 && index > 0) {
+          index--;
+          clip = await this.clip(index, key);
+          if (this.closed) return;
+          offset += clip.duration;
+          if (offset < 0 && index > 0) continue;
+        } else clip = await this.clip(index, key);
+        if (this.closed) return;
+        if (relative) offset *= clip.duration;
+        if (offset < clip.duration || index === this.chunks.length - 1) break;
+        offset -= clip.duration;
+        index++;
+      }
+      this.index = index;
+      this.offset = Math.max(0, Math.min(offset, clip.duration - 0.01));
+      for (const i of this.cache.keys()) if (Math.abs(i - index) > 1) this.cache.delete(i);
+      if (this.url) URL.revokeObjectURL(this.url);
+      this.url = URL.createObjectURL(clip.blob);
+      const startTime = this.offset;
+      this.audio.onloadedmetadata = () => {
+        if (version === this.version && startTime && this.audio.currentTime < 0.05)
+          this.audio.currentTime = startTime;
+      };
+      this.audio.src = this.url;
+      this.audio.currentTime = startTime;
+      this.ready = true;
+      this.loading = false;
+      this.save();
+      this.track();
+      this.refresh('Paused');
+      if (autoplay) await this.play(version);
+    } catch (error) {
+      if (this.closed) return;
+      this.cache.delete(index);
+      this.index = index;
+      this.offset = 0;
+      this.loading = this.ready = false;
+      this.refresh('Retry');
+      new Notice(
+        /^(Gemini|Google returned|Incomplete speech)/.test(error.message)
+          ? error.message
+          : 'Unable to load audio. Check your connection.'
+      );
+    }
+  }
+  close() {
+    if (this.closed) return;
+    this.closed = true;
+    if (this.ready && this.audio.currentTime > 0) this.offset = this.audio.currentTime;
+    this.save();
     this.version++;
-    this.stopSource();
-    this.context?.close().catch(() => {});
+    this.ready = false;
+    this.clearMark();
+    this.audio.pause();
+    this.audio.removeAttribute('src');
+    this.audio.load();
+    if (this.url) URL.revokeObjectURL(this.url);
+    if (this.media) {
+      for (const action of Object.keys(this.actions))
+        try {
+          this.media.setActionHandler(action, null);
+        } catch {}
+      this.media.playbackState = 'none';
+    }
     this.cache.clear();
+    this.root.remove();
     this.plugin.player = null;
-    this.contentEl.empty();
+    this.plugin.dock.removeClass('gtts-active');
+    this.plugin.updateDock();
   }
 }
 
@@ -294,6 +624,7 @@ class GoogleTTS extends Plugin {
   async onload() {
     this.settings = Object.assign({}, DEFAULTS, await this.loadData());
     if (mobile) {
+      this.mountDock();
       this.addSettingTab(new PhoneSettings(this));
       this.addCommand({id: 'read-mobile', name: 'Read selection or note', callback: () => this.read()});
       this.addRibbonIcon('play', 'Read selection or note', () => this.read());
@@ -326,19 +657,67 @@ class GoogleTTS extends Plugin {
     this.addSettingTab(new GoogleTTSSettings(this.app, this));
   }
 
-  async read() {
+  mountDock() {
+    this.dock = document.body.createDiv({ cls: 'gtts-dock' });
+    this.launch = this.dock.createEl('button', {
+      cls: 'gtts-launch',
+      attr: { 'aria-label': 'Read selection or note with Google' }
+    });
+    setIcon(this.launch, 'play');
+    this.launch.addEventListener('click', () => this.read(true));
+    this.updateDock = () => {
+      const view = this.app.workspace.getActiveViewOfType(MarkdownView);
+      this.launch.hidden = !!this.player || !view?.file;
+      this.player?.track();
+    };
+    this.registerEvent(this.app.workspace.on('active-leaf-change', this.updateDock));
+    this.registerEvent(this.app.workspace.on('file-open', this.updateDock));
+    this.registerDomEvent(document, 'visibilitychange', () => this.player?.save());
+    this.registerDomEvent(window, 'pagehide', () => this.player?.save());
+    const reposition = () => {
+      const vv = window.visualViewport;
+      const keyboard = vv ? Math.max(0, window.innerHeight - vv.height - vv.offsetTop) : 0;
+      this.dock.style.setProperty('--gtts-inset', keyboard + 'px');
+      this.dock.toggleClass('gtts-keyboard', keyboard > 100);
+    };
+    if (window.visualViewport) {
+      this.registerDomEvent(window.visualViewport, 'resize', reposition);
+      this.registerDomEvent(window.visualViewport, 'scroll', reposition);
+    }
+    reposition();
+    this.updateDock();
+    this.register(() => this.dock.remove());
+  }
+
+  async read(autoplay = false) {
     const view = this.app.workspace.getActiveViewOfType(MarkdownView);
-    if (!view || !view.file) { new Notice('Open a Markdown note first.'); return; }
+    if (!view || !view.file) {
+      new Notice('Open a Markdown note first.');
+      return;
+    }
+    const file = view.file;
+    const readVersion = mobile ? (this.readVersion = (this.readVersion || 0) + 1) : 0;
     const selection = view.editor?.getSelection();
-    const text = selection || (view.getMode() === 'source' ? view.editor.getValue() : await this.app.vault.cachedRead(view.file));
+    const text =
+      selection ||
+      (view.getMode() === 'source' ? view.editor.getValue() : await this.app.vault.cachedRead(view.file));
     if (mobile) {
+      if (
+        readVersion !== this.readVersion ||
+        view.file !== file ||
+        this.app.workspace.getActiveViewOfType(MarkdownView)?.file?.path !== file.path
+      )
+        return;
       try {
-        const chunks = splitText(speechText(text), 900, this.settings.language);
+        const chunks = splitText(speechText(text), 440, this.settings.language);
         if (!chunks.length) return new Notice('There is no readable text.');
         this.player?.close();
-        this.player = new PhonePlayer(this, chunks);
+        this.player = new PhonePlayer(this, chunks, view, text, selection);
         this.player.open();
-      } catch (error) { new Notice(error.message); }
+        if (autoplay) await this.player.toggle();
+      } catch (error) {
+        new Notice(error.message);
+      }
       return;
     }
     await this.speak(text);
@@ -718,7 +1097,7 @@ class GoogleTTS extends Plugin {
     this.setStatus('Ready');
   }
 
-  onunload() { if (mobile) this.player?.close(); else this.stop(); }
+  onunload() { if (mobile) { this.readVersion=-1; this.player?.close(); } else this.stop(); }
 }
 
 class GoogleTTSSettings extends PluginSettingTab {

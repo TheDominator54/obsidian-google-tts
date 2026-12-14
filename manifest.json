@@ -1,7 +1,7 @@
 {
   "id": "dom-google-tts",
   "name": "Google TTS",
-  "version": "1.5.0",
+  "version": "1.6.0",
   "minAppVersion": "1.11.4",
   "description": "Read notes and selections aloud with Google voices on desktop and mobile. Save and embed MP3s on desktop.",
   "author": "Dom",

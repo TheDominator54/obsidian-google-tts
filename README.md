@@ -6,11 +6,19 @@ Listen to a note or selection with Google’s Charon voice. On desktop you can a
 
 1. Enable Google TTS in Community plugins. If installing manually, use the GitHub release below or sync the installed plugin from your desktop.
 2. Get a [Gemini API key](https://aistudio.google.com/apikey). Open Settings → Google TTS and create or choose a secret for that key. Only the secret name goes in plugin settings. Your desktop Google Cloud login stays on the computer.
-3. Open a note and optionally select a passage. Run **Google TTS: Read selection or note** from the command palette. Tap Play in the player. Use the side buttons to move by passage. Close the player to stop.
+3. Open a note and optionally select text. Tap the floating **Play** button to start. The **Read selection or note** command opens the player without starting playback.
 
-The phone player uses Gemini 3.1 Flash TTS Preview and keeps audio in memory. Keep the player open while listening. Google receives text one passage at a time and may charge for synthesis. Skipping back can request a passage again. Closing the player discards pending audio but cannot retract a request already sent. MP3 export and offline Mac voices are desktop features.
+### Listening on your phone
 
-Phone playback has automated tests with simulated Google responses and Web Audio. Physical iPhone and Android testing is still pending.
+- Tap the center button to pause or resume. Skip back 10 seconds or forward 15 seconds, or drag the timeline. An ≈ marks estimated duration until all passages have been synthesized.
+- Tap the speed to cycle from 0.75× to 2×. The far-right button restarts the note.
+- Swipe down on the title to minimize the player. Tap the chevron to expand. The player also shrinks when it detects the keyboard.
+- Toggle follow mode with the text cursor icon. It highlights the visible line or paragraph containing the start of a passage when it can match the text. Editing, repeated phrases and complex Markdown can affect matching. The player reads a snapshot taken when you start.
+- Close with **×**. Your place in a full note is saved on this device. Changing the spoken text or moving the note resets the bookmark. Selections have no saved position.
+
+The player sends passages to Gemini 3.1 Flash TTS Preview when you start or seek. It buffers one passage ahead and keeps nearby audio in memory. Google may charge for these requests, including replays of discarded audio. Closing prevents further requests but cannot retract text already sent. Bookmarks store a note identifier hash, text fingerprint, passage number and offset locally. MP3 export and offline Mac voices are desktop features.
+
+Keep Obsidian open for reliable playback. Media Session controls are enabled where available. Lock-screen playback, headset controls and background operation depend on the device and webview. Automated tests cover simulated Google responses and playback controls. Physical iPhone and Android testing is pending.
 
 ## Local Mac option
 
@@ -22,7 +30,7 @@ Desktop only. This release has automated tests on macOS; it has not been tested 
 
 ## Install from GitHub
 
-[Download Google TTS 1.5.0](https://github.com/TheDominator54/obsidian-google-tts/releases/download/1.5.0/dom-google-tts-1.5.0.zip). Unzip it and move the `dom-google-tts` folder into your vault's `.obsidian/plugins/` folder. Reload Obsidian and enable Google TTS in Community plugins. On mobile, follow the phone setup above.
+[Download Google TTS 1.6.0](https://github.com/TheDominator54/obsidian-google-tts/releases/download/1.6.0/dom-google-tts-1.6.0.zip). Unzip it and move the `dom-google-tts` folder into your vault's `.obsidian/plugins/` folder. Reload Obsidian and enable Google TTS in Community plugins. On mobile, follow the phone setup above.
 
 ## Desktop Google Cloud setup
 
